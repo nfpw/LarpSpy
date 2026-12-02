@@ -273,6 +273,7 @@ local Settings = {
 	BeautifyRename = false,
 	CallViaFunction = false,
 	StripComments = false,
+	GetNil = true,
 	CodeStyle = "table",
 	PathStyle = "GetService",
 	SmartPaths = true,
@@ -3845,11 +3846,15 @@ local function path_of_raw(object, context)
 			start = 3
 		end
 	else
-		if context then
-			context.NeedsNil = true
-		end
+		if Settings.GetNil then
+			if context then
+				context.NeedsNil = true
+			end
 
-		path = "getnil(" .. quote(name_of(chain[1])) .. ", " .. quote(class_of(chain[1])) .. ")"
+			path = "getnil(" .. quote(name_of(chain[1])) .. ", " .. quote(class_of(chain[1])) .. ")"
+		else
+			path = "(nil --[[ " .. string.gsub(name_of(chain[1]) .. " (" .. class_of(chain[1]) .. ")", "%]%]", "] ]") .. " ]])"
+		end
 	end
 
 	for position = start, #chain do
@@ -6785,6 +6790,42 @@ Button(UI.call_buttons, "clear", {Size = UDim2.new(0, 0, 1, 0), AutomaticSize = 
 	selected = nil
 	rebuild()
 	show_details(nil)
+end)
+
+Button(UI.call_buttons, "save logs", {Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2}, function()
+	if not writefile then
+		set_status("save logs: writefile not supported")
+		return
+	end
+
+	local parts = { }
+	for index = #logs, 1, -1 do
+		local Log = logs[index]
+		for _, record in Log.History or {Log} do
+			local ok, code = pcall(generate, {
+				Remote = Log.Remote, Method = Log.Method, Kind = Log.Kind, Actor = Log.Actor, Calls = Log.Calls,
+				Signal = record.Signal or Log.Signal, EventName = Log.EventName, Owner = Log.Owner,
+				Args = record.Args, Count = record.Count, Script = record.Script, Info = record.Info, Time = record.Time, Result = record.Result,
+			})
+
+			if ok then
+				table.insert(parts, code)
+			end
+		end
+	end
+
+	if #parts == 0 then
+		set_status("save logs: nothing to save")
+		return
+	end
+
+	if makefolder and isfolder and not isfolder(folder .. "/logs") then
+		pcall(makefolder, folder .. "/logs")
+	end
+
+	local path = folder .. "/logs/log_" .. os.date("%Y%m%d_%H%M%S") .. ".lua"
+	local ok = pcall(writefile, path, table.concat(parts, "\n\n-- ----------------------------------------\n\n"))
+	set_status(ok and ("saved " .. #parts .. " logs to " .. path) or "save logs: write failed")
 end)
 
 local tree = New("ScrollingFrame", {
@@ -10972,7 +11013,7 @@ for key, icon in {
 	BlockKicks = "kick", BlockCoreState = "corestate", BlockTeleports = "teleport", BlockShutdowns = "shutdown", BlockCreates = "create", BlockInstanceNew = "instancenew", BlockSounds = "sound",
 	BlockGetAttributes = "getattr", BlockSetAttributes = "setattr", BlockWaits = "wait", BlockPrint = "logservice", BlockWarn = "logservice", BlockError = "logservice", BlockTables = "tables",
 	BlockBuffers = "buffers", BlockLogReaders = "logservice", BlockTools = "tool",
-	SmartPaths = "code", Beautify = "code", BeautifyRename = "code", TrackRenames = "code", RemoteVariable = "code", StripComments = "code", CallViaFunction = "code", EscapeUnicode = "code",
+	SmartPaths = "code", Beautify = "code", BeautifyRename = "code", TrackRenames = "code", RemoteVariable = "code", StripComments = "code", GetNil = "code", CallViaFunction = "code", EscapeUnicode = "code",
 	GetAttrCodeSet = "code", CallerComment = "code", DecodeBuffers = "code", HookPackets = "code", BufferCode = "code", ShowSchema = "code", StackToTop = "logs", AntiSpam = "logs",
 	UpvalueSpy = "lib", GameOnly = "settings", UseOthHook = "settings", AskAdonis = "settings",
 } do
@@ -11444,6 +11485,7 @@ end
 	check(code, "Track remote renames", "TrackRenames", redraw)
 	check(code, "Remote in a variable", "RemoteVariable", redraw)
 	check(code, "Remove comments", "StripComments", redraw)
+	check(code, "Use getnil() for nil-parented instances", "GetNil", redraw)
 	check(code, "Call the game function (filtergc)", "CallViaFunction", redraw)
 	choice(code, "  game function mode", "CallMode", {"no args", "with args"}, redraw)
 	check(code, "Escape non-ASCII text (\\u{...})", "EscapeUnicode")
@@ -12934,6 +12976,61 @@ UI.hook_one_packet = function(Name, packet, Path, Via)
 	return added
 end
 
+UI.packet_owners = function()
+	local owners = setmetatable({ }, {__mode = "k"})
+	local modules = { }
+	local ok_loaded, loaded = pcall(function()
+		return getloadedmodules and getloadedmodules()
+	end)
+
+	if ok_loaded and type(loaded) == "table" and #loaded > 0 then
+		modules = loaded
+	else
+		pcall(function()
+			local roots = {game.GetService(game, "ReplicatedStorage")}
+			local scripts = players.LocalPlayer and players.LocalPlayer.FindFirstChild(players.LocalPlayer, "PlayerScripts")
+			if scripts then
+				table.insert(roots, scripts)
+			end
+
+			for _, root in roots do
+				for _, object in root.GetDescendants(root) do
+					if object.IsA(object, "ModuleScript") then
+						table.insert(modules, object)
+					end
+				end
+			end
+		end)
+	end
+
+	for _, object in modules do
+		if typeof(object) == "Instance" and object.IsA(object, "ModuleScript") then
+			local ok_req, result = pcall(require, object)
+			if ok_req and type(result) == "table" then
+				local ok_path, path = pcall(path_of, object)
+				path = ok_path and path or object.GetFullName(object)
+				local groups = {
+					{type(result.packets) == "table" and result.packets or nil, "packets"},
+					{type(result.queries) == "table" and result.queries or nil, "queries"},
+					{result, nil},
+				}
+
+				for _, group in groups do
+					if group[1] then
+						for Name, packet in group[1] do
+							if type(Name) == "string" and type(packet) == "table" and not owners[packet] and (UI.safe_get(packet, "send") ~= nil or UI.safe_get(packet, "invoke") ~= nil) then
+								owners[packet] = {Name = Name, Path = path, Via = group[2]}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return owners
+end
+
 UI.hook_packets_gc = function()
 	local gc_fn = getgc
 	if type(gc_fn) ~= "function" then
@@ -12945,6 +13042,20 @@ UI.hook_packets_gc = function()
 		return 0
 	end
 
+	local ok_owners, owners = pcall(UI.packet_owners)
+	if not ok_owners then
+		owners = { }
+	end
+
+	local function hook_owned(Name, packet)
+		local owner = owners[packet]
+		if owner then
+			return UI.hook_one_packet(owner.Name, packet, owner.Path, owner.Via)
+		end
+
+		return UI.hook_one_packet(Name, packet, nil, nil)
+	end
+
 	local count, loose = 0, { }
 	for _, holder in gc do
 		if type(holder) == "table" then
@@ -12953,7 +13064,7 @@ UI.hook_packets_gc = function()
 			if ok_p and type(packs) == "table" then
 				for Name, packet in packs do
 					if type(Name) == "string" and type(packet) == "table" then
-						count += UI.hook_one_packet(Name, packet, nil, nil)
+						count += hook_owned(Name, packet)
 					end
 				end
 
@@ -12961,7 +13072,7 @@ UI.hook_packets_gc = function()
 				if ok_q and type(queries) == "table" then
 					for Name, packet in queries do
 						if type(Name) == "string" and type(packet) == "table" then
-							count += UI.hook_one_packet(Name, packet, nil, nil)
+							count += hook_owned(Name, packet)
 						end
 					end
 				end
@@ -12977,7 +13088,7 @@ UI.hook_packets_gc = function()
 	end
 
 	for position, packet in loose do
-		count += UI.hook_one_packet("packet_" .. position, packet, nil, nil)
+		count += hook_owned("packet_" .. position, packet)
 	end
 
 	return count
