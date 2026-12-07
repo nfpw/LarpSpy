@@ -4,6 +4,8 @@ A remote inspection and debugging tool for Roblox. It logs the remote calls a ga
 
 > **For educational and development use only.** Use it on games you own or have explicit permission to test. Do not use it to gain an unfair advantage in games or to violate the Roblox Terms of Use.
 
+[![Reviewed on ScriptBlox](https://scriptblox.com/badge/Universal-Script-Larp-spy-237260)](https://scriptblox.com/script/Universal-Script-Larp-spy-237260)
+
 ## Usage
 
 1. Run the loader in your test environment:
